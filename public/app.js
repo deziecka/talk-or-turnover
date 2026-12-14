@@ -128,6 +128,8 @@
   // ---------- lobby ----------
   $('oppSelect').addEventListener('change', (e) => send({ t: 'opponents', n: Number(e.target.value) }));
   $('oppSelect2').addEventListener('change', (e) => send({ t: 'opponents', n: Number(e.target.value) }));
+  $('speedSelect').addEventListener('change', (e) => send({ t: 'speed', speed: e.target.value }));
+  $('speedSelect2').addEventListener('change', (e) => send({ t: 'speed', speed: e.target.value }));
   $('startBtn').addEventListener('click', () => send({ t: 'start' }));
   $('againBtn').addEventListener('click', () => send({ t: 'start' }));
 
@@ -151,6 +153,7 @@
     $('hostControls').classList.toggle('hidden', !isHost);
     $('waitHost').classList.toggle('hidden', isHost);
     $('oppSelect').value = String(state.settings.opponents);
+    $('speedSelect').value = state.settings.speed;
     $('startBtn').disabled = state.roster.length < 2;
     $('startBtn').textContent = state.roster.length < 2 ? 'Waiting for players…' : 'Start round';
   }
@@ -298,6 +301,7 @@
       $('overHost').classList.toggle('hidden', !isHost);
       $('overWait').classList.toggle('hidden', isHost);
       $('oppSelect2').value = String(state.settings.opponents);
+      $('speedSelect2').value = state.settings.speed;
       const ol = $('historyList');
       ol.textContent = '';
       for (const h of state.history) {

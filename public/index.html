@@ -35,7 +35,10 @@
       <ul id="roster" class="roster"></ul>
       <div id="hostControls">
         <label class="field inline">Opponents
-          <select id="oppSelect"><option>4</option><option>5</option><option>6</option></select>
+          <select id="oppSelect"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select>
+        </label>
+        <label class="field inline">Opponent speed
+          <select id="speedSelect"><option value="slow">Slow</option><option value="medium">Medium</option><option value="fast">Fast</option></select>
         </label>
         <button id="startBtn" class="primary wide">Start round</button>
       </div>
@@ -47,7 +50,7 @@
           <li><b>W A S D</b> move one square (not while you have the ball).</li>
           <li><b>Arrow keys</b> turn to look. Hold two arrows together for a diagonal.</li>
           <li><b>Space</b> passes to the next square in the direction you're facing.</li>
-          <li>With the ball, you see only yourself. Without it, you see 2 squares in the direction you face:
+          <li>With the ball, you see only yourself. Without it, you see your own square and 2 squares in the direction you face:
             <span class="sw green"></span> teammate, <span class="sw red"></span> opponent, <span class="sw yellow"></span> both.</li>
           <li>A pass only works if it lands on a teammate with no opponent in that square. Talk!</li>
           <li>The timer starts at 6.0 s and drops by 0.1 s after each good pass.</li>
@@ -107,7 +110,10 @@
           <p class="hint">The field now shows where everyone really was.</p>
           <div id="overHost">
             <label class="field inline">Opponents
-              <select id="oppSelect2"><option>4</option><option>5</option><option>6</option></select>
+              <select id="oppSelect2"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select>
+            </label>
+            <label class="field inline">Opponent speed
+              <select id="speedSelect2"><option value="slow">Slow</option><option value="medium">Medium</option><option value="fast">Fast</option></select>
             </label>
             <button id="againBtn" class="primary wide">Next round</button>
           </div>
