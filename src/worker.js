@@ -114,6 +114,7 @@ export class Room {
       case 'face': changed = g.face(id, msg.fx, msg.fy); break;
       case 'pass': changed = g.pass(id); break;
       case 'opponents': changed = g.setOpponents(id, msg.n); break;
+      case 'speed': changed = g.setSpeed(id, msg.speed); break;
       case 'start': {
         const r = g.startRound(id);
         if (!r.ok) this.safeSend(ws, { t: 'error', error: r.error });

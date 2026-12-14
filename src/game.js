@@ -8,8 +8,11 @@ export const STEP_MS = 100;
 export const COUNTDOWN_MS = 3000;
 export const MIN_PLAYERS = 2; // spec targets 3-6; 2 allowed so small groups can still try it
 export const MAX_PLAYERS = 6;
-export const MIN_OPPONENTS = 4;
+export const MIN_OPPONENTS = 0;
 export const MAX_OPPONENTS = 6;
+
+// Opponent move interval ranges in ms.
+export const SPEEDS = { slow: [2700, 3300], medium: [1800, 2200], fast: [1000, 1200] };
 
 const ORTHO = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ALL8 = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
@@ -50,7 +53,7 @@ export class Game {
     this.now = now;
     this.players = new Map(); // id -> {id, name, x, y, fx, fy, connected, onField}
     this.order = []; // join order, first connected = host
-    this.settings = { opponents: MIN_OPPONENTS };
+    this.settings = { opponents: 4, speed: 'medium' };
     this.phase = 'lobby';
     this.opponents = [];
     this.holder = null;
@@ -115,6 +118,19 @@ export class Game {
     if (!(v >= MIN_OPPONENTS && v <= MAX_OPPONENTS)) return false;
     this.settings.opponents = v;
     return true;
+  }
+
+  setSpeed(id, speed) {
+    if (id !== this.hostId) return false;
+    if (this.phase !== 'lobby' && this.phase !== 'over') return false;
+    if (!SPEEDS[speed]) return false;
+    this.settings.speed = speed;
+    return true;
+  }
+
+  nextMoveDelay() {
+    const [lo, hi] = SPEEDS[this.settings.speed] || SPEEDS.medium;
+    return lo + this.rand() * (hi - lo);
   }
 
   // ---------- round lifecycle ----------
@@ -219,7 +235,7 @@ export class Game {
         this.lastPassAt = now;
         this.roundLimit = START_MS;
         this.deadline = now + START_MS;
-        for (const o of this.opponents) o.nextMove = now + 1500 + this.rand() * 500;
+        for (const o of this.opponents) o.nextMove = now + this.nextMoveDelay();
         this.emit('go');
         return true;
       }
@@ -234,7 +250,7 @@ export class Game {
     const h = this.players.get(this.holder);
     for (const o of shuffle([...this.opponents], this.rand)) {
       if (now < o.nextMove) continue;
-      o.nextMove = now + 1500 + this.rand() * 500;
+      o.nextMove = now + this.nextMoveDelay();
       const options = shuffle(ORTHO.map(([dx, dy]) => [o.x + dx, o.y + dy]), this.rand).filter(
         ([x, y]) => inBounds(x, y) && !(x === h.x && y === h.y) && !this.oppAt(x, y)
       );
@@ -335,10 +351,10 @@ export class Game {
         opponents: this.opponents.map((o) => ({ x: o.x, y: o.y })),
       };
     } else if ((this.phase === 'playing' || this.phase === 'countdown') && me?.onField && id !== this.holder) {
-      // Teammates without the ball see only their own vision cone.
-      view.cells = visibleCells(me.x, me.y, me.fx, me.fy).map(([x, y]) => {
+      // Teammates without the ball see their own square plus their vision cone.
+      view.cells = [[me.x, me.y], ...visibleCells(me.x, me.y, me.fx, me.fy)].map(([x, y]) => {
         const mate = this.playerAt(x, y);
-        return { x, y, mate: !!mate, opp: this.oppAt(x, y), ball: !!(mate && mate.id === this.holder) }; // no names: colors only
+        return { x, y, self: x === me.x && y === me.y, mate: !!mate, opp: this.oppAt(x, y), ball: !!(mate && mate.id === this.holder) }; // no names: colors only
       });
     }
     // The ball holder gets no cells at all: only their own position and facing.
