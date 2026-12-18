@@ -245,45 +245,64 @@
     if (state.phase === 'over' && state.reveal) {
       renderReveal();
     } else if (you && you.onField) {
-      // what this player can see
+      // What this player can see: their own square plus the vision cone.
+      // (The ball holder gets no cells from the server, so only their own square is lit.)
+      const seen = new Set(state.cells.map((c) => `${c.x},${c.y}`));
+      seen.add(`${you.x},${you.y}`);
+      for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (!seen.has(`${x},${y}`)) cellAt(x, y).classList.add('dark');
+      drawVisionEdges(overlay, seen);
+
+      let meShares = false;
       for (const c of state.cells) {
         const d = cellAt(c.x, c.y);
         d.classList.add('seen');
         const col = colorFor(!!c.mate, c.opp);
         if (col) d.classList.add(col);
-        if (c.ball) d.append(el('mini-ball'));
+        const both = c.mate && c.opp;
+        if (c.self) meShares = c.opp;
+        else if (c.mate) {
+          const m = el('tok mate-tok ' + (both ? 'pos-a' : 'pos-c')); // no name, just a circle
+          if (c.ball) m.append(el('ball'));
+          d.append(m);
+        }
+        if (c.opp) {
+          d.append(el('tok opp-tok ' + (both ? 'pos-b' : 'pos-c')));
+          if (c.oppDir) drawOppArrow(overlay, c.x, c.y, c.oppDir, both);
+        }
       }
       // me
       const myCell = cellAt(you.x, you.y);
-      const me = el('me');
+      const me = el('me' + (meShares ? ' pos-a' : ''));
       const arrow = el('arrow');
       arrow.style.transform = `rotate(${Math.atan2(you.fx, -you.fy) * 180 / Math.PI}deg)`;
       me.append(arrow, el('label', initials(you.name)));
       if (you.hasBall) me.append(el('ball'));
       myCell.append(me);
 
-      // pass target for the ball holder
+      // Pass direction for the ball holder. Passes travel until they reach someone or leave
+      // the field, and the ball holder can't see where that is, so the line runs to the edge.
       if (you.hasBall) {
-        const tx = you.x + you.fx, ty = you.y + you.fy;
         const cx = (x) => (x + 0.5) * 100, cy = (y) => (y + 0.5) * 100;
-        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-        line.setAttribute('x1', cx(you.x)); line.setAttribute('y1', cy(you.y));
-        if (inBounds(tx, ty)) {
-          cellAt(tx, ty).classList.add('target');
-          line.setAttribute('x2', cx(tx)); line.setAttribute('y2', cy(ty));
-        } else {
-          // point toward the edge of the field
-          const ex = Math.min(398, Math.max(2, cx(you.x) + you.fx * 50));
-          const ey = Math.min(298, Math.max(2, cy(you.y) + you.fy * 50));
-          line.setAttribute('x2', ex); line.setAttribute('y2', ey);
-          line.classList.add('out');
-          const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-          t.setAttribute('x', Math.min(370, Math.max(6, ex + (you.fx < 0 ? 6 : you.fx > 0 ? -36 : -14))));
-          t.setAttribute('y', Math.min(292, Math.max(18, ey + (you.fy < 0 ? 18 : you.fy > 0 ? -8 : 5))));
+        const r = 30 / Math.hypot(you.fx, you.fy); // start at the edge of your circle, not over your initials
+        // end just past the edge (or corner) of your own square
+        const ex = Math.min(398, Math.max(2, cx(you.x) + you.fx * 60));
+        const ey = Math.min(298, Math.max(2, cy(you.y) + you.fy * 60));
+        const immediateOut = !inBounds(you.x + you.fx, you.y + you.fy);
+        overlay.prepend(svg('line', { x1: cx(you.x) + you.fx * r, y1: cy(you.y) + you.fy * r, x2: ex, y2: ey }, immediateOut ? 'pass out' : 'pass'));
+        if (immediateOut) {
+          // label beside the line (not on your circle), kept inside your own square
+          const l = Math.hypot(you.fx, you.fy), ux = you.fx / l, uy = you.fy / l;
+          const place = (side) => [
+            Math.min(you.x * 100 + 80, Math.max(you.x * 100 + 20, cx(you.x) + ux * 40 + side * uy * 30)),
+            Math.min(you.y * 100 + 90, Math.max(you.y * 100 + 12, cy(you.y) + uy * 40 - side * ux * 30)),
+          ];
+          // try both sides of the line and use whichever is farther from your circle
+          const far = (p) => Math.hypot(p[0] - cx(you.x), p[1] - cy(you.y));
+          const [lxp, lyp] = [place(1), place(-1)].sort((p, q) => far(q) - far(p))[0];
+          const t = svg('text', { x: lxp, y: lyp, 'text-anchor': 'middle', 'dominant-baseline': 'middle' });
           t.textContent = 'OUT';
           overlay.append(t);
         }
-        overlay.prepend(line);
       }
     }
 
@@ -317,7 +336,7 @@
       const first = lastEventSeq === null;
       lastEventSeq = ev.seq;
       if (!first) {
-        if (ev.kind === 'pass') flash(`+${ev.pts}${ev.newSquare ? '  +500' : ''}`);
+        if (ev.kind === 'pass') flash(`+${ev.pts}${ev.passback ? ' (passback ½)' : ''}${ev.newSquare ? '  +500' : ''}`);
         else if (ev.kind === 'go') flash('GO!');
         else if (ev.kind === 'end') flash(SHORT[state.endReason] || 'Round over');
       }
@@ -326,6 +345,37 @@
     else if ($('flash').classList.contains('hold')) $('flash').classList.remove('hold');
 
     updateTimer();
+  }
+
+  const SVG = 'http://www.w3.org/2000/svg';
+  function svg(tag, attrs, cls) {
+    const n = document.createElementNS(SVG, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (cls) n.setAttribute('class', cls);
+    return n;
+  }
+
+  // Bold outline around the squares this player can see.
+  function drawVisionEdges(overlay, seen) {
+    const sides = [[0, -1, 0, 0, 1, 0], [0, 1, 0, 1, 1, 1], [-1, 0, 0, 0, 0, 1], [1, 0, 1, 0, 1, 1]];
+    for (const k of seen) {
+      const [x, y] = k.split(',').map(Number);
+      for (const [dx, dy, ax, ay, bx, by] of sides) {
+        if (seen.has(`${x + dx},${y + dy}`)) continue;
+        overlay.append(svg('line', { x1: (x + ax) * 100, y1: (y + ay) * 100, x2: (x + bx) * 100, y2: (y + by) * 100 }, 'edge'));
+      }
+    }
+  }
+
+  // Red arrow showing which way an opponent will move next.
+  function drawOppArrow(overlay, x, y, [dx, dy], offset) {
+    const cx = x * 100 + (offset ? 75 : 50), cy = y * 100 + (offset ? 75 : 50);
+    const sx = cx + dx * 20, sy = cy + dy * 20;
+    const ex = cx + dx * 50, ey = cy + dy * 50;
+    overlay.append(svg('line', { x1: sx, y1: sy, x2: ex - dx * 8, y2: ey - dy * 8 }, 'opp-arrow'));
+    const px = -dy, py = dx; // perpendicular
+    const pts = [[ex, ey], [ex - dx * 14 + px * 9, ey - dy * 14 + py * 9], [ex - dx * 14 - px * 9, ey - dy * 14 - py * 9]];
+    overlay.append(svg('polygon', { points: pts.map((p) => p.join(',')).join(' ') }, 'opp-head'));
   }
 
   function renderReveal() {
@@ -346,6 +396,41 @@
       }
       if (v.opp) d.append(el('ghost opp', '✕'));
     }
+    const holder = r.players.find((p) => p.hasBall);
+    if (r.timeout && holder) cellAt(holder.x, holder.y).append(el('stopwatch')); // time ran out on this player
+    if (r.failedPass) drawFailedPass($('overlay'), r.failedPass);
+  }
+
+  // Black arrow from where the ball was passed to where it ended up (opponent or out of bounds).
+  function drawFailedPass(overlay, { from, to }) {
+    const dx = Math.sign(to[0] - from[0]), dy = Math.sign(to[1] - from[1]);
+    // Start at the ball itself (measured from the page, so it stays right if the layout changes).
+    let sx = from[0] * 100 + 46, sy = from[1] * 100 + 48;
+    const ball = cellAt(from[0], from[1]).querySelector('.ball');
+    const pitch = $('pitch').getBoundingClientRect();
+    if (ball && pitch.width) {
+      const b = ball.getBoundingClientRect();
+      sx = ((b.left + b.width / 2 - pitch.left) / pitch.width) * 400;
+      sy = ((b.top + b.height / 2 - pitch.top) / pitch.height) * 300;
+    }
+    let ex, ey;
+    if (inBounds(to[0], to[1])) { ex = to[0] * 100 + 50; ey = to[1] * 100 + 50; }
+    else {
+      // follow the pass direction from the ball until it reaches the edge of the field
+      const l = Math.hypot(dx, dy), vx = dx / l, vy = dy / l;
+      const tx = vx > 0 ? (398 - sx) / vx : vx < 0 ? (2 - sx) / vx : Infinity;
+      const ty = vy > 0 ? (298 - sy) / vy : vy < 0 ? (2 - sy) / vy : Infinity;
+      const tEdge = Math.min(tx, ty);
+      ex = sx + vx * tEdge; ey = sy + vy * tEdge;
+    }
+    // Line and head share one direction: straight from the ball to where it ended up.
+    const dist = Math.hypot(ex - sx, ey - sy) || 1;
+    const ux = (ex - sx) / dist, uy = (ey - sy) / dist;
+    if (inBounds(to[0], to[1])) { ex -= ux * 10; ey -= uy * 10; }
+    overlay.append(svg('line', { x1: sx, y1: sy, x2: ex - ux * 14, y2: ey - uy * 14 }, 'fail'));
+    const px = -uy, py = ux;
+    const pts = [[ex, ey], [ex - ux * 22 + px * 12, ey - uy * 22 + py * 12], [ex - ux * 22 - px * 12, ey - uy * 22 - py * 12]];
+    overlay.append(svg('polygon', { points: pts.map((p) => p.join(',')).join(' ') }, 'fail-head'));
   }
 
   // Local countdown between server updates.
