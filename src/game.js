@@ -13,6 +13,8 @@ export const MAX_OPPONENTS = 6;
 
 // Opponent move interval ranges in ms.
 export const SPEEDS = { slow: [2700, 3300], medium: [1800, 2200], fast: [1000, 1200] };
+// Opponents decide their next move this long before making it (shown as a red arrow).
+export const PLAN_MS = 1000;
 
 const ORTHO = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ALL8 = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
@@ -74,6 +76,8 @@ export class Game {
     this.roundLimit = START_MS;
     this.countdownEnd = 0;
     this.endReason = null;
+    this.lastFrom = null; // square the ball was last passed from (passbacks there score half)
+    this.failedPass = null; // {from, to} for the black arrow after a failed pass
   }
 
   get hostId() {
@@ -169,7 +173,7 @@ export class Game {
       const cells = [];
       for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (!(x === h.x && y === h.y)) cells.push([x, y]);
       shuffle(cells, this.rand);
-      this.opponents = cells.slice(0, this.settings.opponents).map(([x, y]) => ({ x, y, nextMove: 0 }));
+      this.opponents = cells.slice(0, this.settings.opponents).map(([x, y]) => ({ x, y, nextMove: 0, plan: null, planned: false }));
       if (this.holderHasSafeSquare()) return;
     }
     this.enforceSafe();
@@ -203,12 +207,15 @@ export class Game {
     const crowd = shuffle(this.opponents.filter((o) => near.has(key(o.x, o.y))), this.rand);
     for (const o of crowd) {
       const moves = shuffle(ORTHO.map(([dx, dy]) => [o.x + dx, o.y + dy]), this.rand).filter(([x, y]) => !blocked(x, y));
-      if (moves.length) { [o.x, o.y] = moves[0]; return; }
+      if (moves.length) { [o.x, o.y] = moves[0]; o.plan = null; o.planned = false; return; }
     }
     // no single step works: relocate one opponent anywhere legal
     const free = [];
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (!blocked(x, y)) free.push([x, y]);
-    if (free.length && crowd.length) [crowd[0].x, crowd[0].y] = free[Math.floor(this.rand() * free.length)];
+    if (free.length && crowd.length) {
+      [crowd[0].x, crowd[0].y] = free[Math.floor(this.rand() * free.length)];
+      crowd[0].plan = null; crowd[0].planned = false;
+    }
   }
 
   endRound(reason) {
@@ -247,21 +254,60 @@ export class Game {
       return true;
     }
     let changed = false;
-    const h = this.players.get(this.holder);
-    for (const o of shuffle([...this.opponents], this.rand)) {
-      if (now < o.nextMove) continue;
-      o.nextMove = now + this.nextMoveDelay();
-      const options = shuffle(ORTHO.map(([dx, dy]) => [o.x + dx, o.y + dy]), this.rand).filter(
-        ([x, y]) => inBounds(x, y) && !(x === h.x && y === h.y) && !this.oppAt(x, y)
-      );
-      for (const [x, y] of options) {
-        const ox = o.x, oy = o.y;
-        o.x = x; o.y = y;
-        if (this.holderHasSafeSquare()) { changed = true; break; }
-        o.x = ox; o.y = oy; // would trap the ball holder; try another
+    // Earliest movers first, so a square being vacated is free when the next opponent arrives.
+    for (const o of [...this.opponents].sort((a, b) => a.nextMove - b.nextMove)) {
+      if (now >= o.nextMove) {
+        if (this.executeMove(o)) changed = true;
+        o.nextMove = now + this.nextMoveDelay();
+        o.plan = null;
+        o.planned = false;
+      }
+      if (!o.planned && now >= o.nextMove - PLAN_MS) {
+        this.planMove(o);
+        if (o.plan) changed = true;
       }
     }
     return changed;
+  }
+
+  // Where another opponent will be at time t, assuming its planned move happens.
+  projectedAt(p, t) {
+    return p.plan && p.nextMove <= t ? p.plan : p;
+  }
+
+  // Pick the next square 1 s ahead. The opponents act like a hive mind: they never aim for
+  // a square another opponent is heading to, and may aim for a square another opponent
+  // is about to leave before they arrive.
+  planMove(o) {
+    o.planned = true;
+    o.plan = null;
+    const h = this.players.get(this.holder);
+    const t = o.nextMove;
+    const others = this.opponents.filter((p) => p !== o);
+    const near = this.holderNeighbors();
+    const options = shuffle(ORTHO.map(([dx, dy]) => [o.x + dx, o.y + dy]), this.rand).filter(([x, y]) =>
+      inBounds(x, y) && !(x === h.x && y === h.y) &&
+      !others.some((p) => (p.plan && p.plan.x === x && p.plan.y === y) || (p.x === x && p.y === y && !(p.plan && p.nextMove <= t)))
+    );
+    for (const [x, y] of options) {
+      const future = others.map((p) => this.projectedAt(p, t)).concat([{ x, y }]);
+      const safe = near.some(([nx, ny]) => !future.some((p) => p.x === nx && p.y === ny));
+      if (safe) { o.plan = { x, y }; return; }
+    }
+    // no good move: this opponent stays put this turn (no arrow)
+  }
+
+  // Carry out a planned move if it is still legal right now.
+  executeMove(o) {
+    if (!o.plan) return false;
+    const { x, y } = o.plan;
+    const h = this.players.get(this.holder);
+    if (!inBounds(x, y) || (x === h.x && y === h.y) || this.oppAt(x, y)) return false;
+    const ox = o.x, oy = o.y;
+    o.x = x; o.y = y;
+    if (this.holderHasSafeSquare()) return true;
+    o.x = ox; o.y = oy; // would trap the ball holder (e.g. after a pass): stay instead
+    return false;
   }
 
   // ---------- player actions ----------
@@ -292,24 +338,30 @@ export class Game {
     if (this.phase !== 'playing' || id !== this.holder) return false;
     const now = this.now();
     const h = this.players.get(id);
-    const tx = h.x + h.fx, ty = h.y + h.fy;
-    if (!inBounds(tx, ty)) { this.endRound('out'); return true; }
-    if (this.oppAt(tx, ty)) { this.endRound('intercepted'); return true; }
+    // The ball travels in a straight line (instantly) until it reaches a square with
+    // anyone in it, or leaves the field.
+    let tx = h.x + h.fx, ty = h.y + h.fy;
+    while (inBounds(tx, ty) && !this.oppAt(tx, ty) && !this.playerAt(tx, ty)) { tx += h.fx; ty += h.fy; }
+    const from = [h.x, h.y];
+    if (!inBounds(tx, ty)) { this.failedPass = { from, to: [tx, ty] }; this.endRound('out'); return true; }
+    if (this.oppAt(tx, ty)) { this.failedPass = { from, to: [tx, ty] }; this.endRound('intercepted'); return true; }
     const mate = this.playerAt(tx, ty);
-    if (!mate) { this.endRound('empty'); return true; }
 
     const elapsed = now - this.lastPassAt;
-    const pts = Math.max(0, Math.round(1000 - elapsed / 5));
+    let pts = Math.max(0, Math.round(1000 - elapsed / 5));
+    const passback = !!(this.lastFrom && this.lastFrom[0] === tx && this.lastFrom[1] === ty);
+    if (passback) pts = Math.round(pts / 2); // straight back to where it just came from: half points
     this.passPoints += pts;
     this.passes++;
     const isNew = !this.visited.has(key(tx, ty));
     this.visited.add(key(tx, ty));
     this.holder = mate.id;
+    this.lastFrom = from;
     this.lastPassAt = now;
     this.roundLimit = START_MS - STEP_MS * this.passes;
     this.deadline = now + Math.max(0, this.roundLimit);
     this.enforceSafe();
-    this.emit('pass', { from: h.name, to: mate.name, pts, newSquare: isNew });
+    this.emit('pass', { from: h.name, to: mate.name, pts, newSquare: isNew, passback, distance: Math.max(Math.abs(tx - h.x), Math.abs(ty - h.y)) });
     return true;
   }
 
@@ -349,12 +401,22 @@ export class Game {
       view.reveal = {
         players: [...this.players.values()].filter((p) => p.onField).map((p) => ({ name: p.name, x: p.x, y: p.y, fx: p.fx, fy: p.fy, hasBall: p.id === this.holder })),
         opponents: this.opponents.map((o) => ({ x: o.x, y: o.y })),
+        failedPass: this.failedPass, // black arrow: where the ball came from and where it went
+        timeout: this.endReason === 'timeout', // stopwatch on the ball holder's square
       };
     } else if ((this.phase === 'playing' || this.phase === 'countdown') && me?.onField && id !== this.holder) {
       // Teammates without the ball see their own square plus their vision cone.
       view.cells = [[me.x, me.y], ...visibleCells(me.x, me.y, me.fx, me.fy)].map(([x, y]) => {
         const mate = this.playerAt(x, y);
-        return { x, y, self: x === me.x && y === me.y, mate: !!mate, opp: this.oppAt(x, y), ball: !!(mate && mate.id === this.holder) }; // no names: colors only
+        const opp = this.opponents.find((o) => o.x === x && o.y === y);
+        return {
+          x, y,
+          self: x === me.x && y === me.y,
+          mate: !!mate, // no names: colors and circles only
+          opp: !!opp,
+          oppDir: opp && opp.plan ? [opp.plan.x - x, opp.plan.y - y] : null, // red arrow: where it moves next
+          ball: !!(mate && mate.id === this.holder),
+        };
       });
     }
     // The ball holder gets no cells at all: only their own position and facing.
